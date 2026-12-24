@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2027元旦到計時</title>
+    <!-- 引入 Google Fonts 未來戰術字體 Orbitron、Share Tech Mono 與繁體中文思源黑體 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&family=Orbitron:wght@600;800;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <style>
+        /* 全局樣式重置與明日之戰冰藍深空背景 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none; /* 防止雙擊選取文字影響互動體驗 */
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #020813; /* 明日之戰深寒戰術藍黑 */
+            font-family: 'Orbitron', 'Noto Sans TC', sans-serif;
+            color: #e0f2fe;
+        }
+
+        /* 全螢幕 Canvas 設定 */
+        #sciFiCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: crosshair;
+        }
+
+        /* 底部戰術互動操作提示 */
+        .hud-overlay {
+            position: fixed;
+            bottom: 18px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-family: 'Share Tech Mono', 'Noto Sans TC', monospace;
+            font-size: 12px;
+            letter-spacing: 2px;
+            color: rgba(74, 222, 128, 0.85);
+            pointer-events: none;
+            text-align: center;
+            width: 90%;
+            text-shadow: 0 0 10px rgba(34, 197, 94, 0.65);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 核心互動與視覺渲染畫布 -->
+    <canvas id="sciFiCanvas"></canvas>
+    <div class="hud-overlay">CIC 戰情雷達終端：移動游標測定方位距離 // 點擊海圖發射主動聲納波並標記目標</div>
+
+    <script>
+        /**
+         * 2027元旦到計時 - 超級戰艦雷達圖（Battleship Naval Radar）海軍戰術風格 Canvas 互動系統
+         * 功能：即時計算距離 2027 年 1 月 1 日 00:00:00 的天、小時、分鐘、秒，並呈現旋轉雷達掃描扇形、目標光點回波與海軍 CIC 座標介面
+         */
+
+        const canvas = document.getElementById('sciFiCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // 目標時間：2027年1月1日 00:00:00 (本地時間)
+        const TARGET_DATE = new Date('2027-01-01T00:00:00').getTime();
+
+        // 畫布尺寸與 DPI 適配變數
+        let width = 0;
+        let height = 0;
+        let dpr = 1;
+
+        // 互動游標狀態
+        const pointer = {
+            x: -1000,
+            y: -1000,
+            isActive: false
+        };
+
+        // 雷達目標光點陣列、聲納波陣列、火花陣列與當前雷達掃描角度
+        let stars = [];
+        let pulses = [];
+        let sparks = [];
+        let currentSweepAngle = 0;
+
+        // 超級戰艦雷達圖色彩配置：磷光雷達綠、海軍青綠、敵艦警戒紅橙、海圖深藍綠
+        const COLORS = {
+            primary: '#22c55e',      // 磷光雷達主綠
+            secondary: '#4ade80',    // 亮螢光雷達綠
+            accent: '#f97316',       // 敵艦接觸警戒橙紅
+            grid: 'rgba(34, 197, 94, 0.08)',
+            textMain: '#ecfdf5',
+            textSub: '#86efac'
+        };
+
+        /**
+         * 雷達螢幕目標回波光點（Radar Blips）：當雷達掃描線掠過時會被點亮並逐漸衰減
+         */
+        class Star {
+            constructor(customX, customY, isHostile) {
+                this.reset(customX, customY, isHostile);
+            }
+
+            reset(customX, customY, isHostile) {
+                this.x = customX !== undefined ? customX : Math.random() * width;
+                this.y = customY !== undefined ? customY : Math.random() * height;
+                // 船艦慢速航行向量
+                this.vx = (Math.random() - 0.5) * 0.25;
+                this.vy = (Math.random() - 0.5) * 0.25;
+                this.radius = Math.random() * 2.2 + 1.8;
+                this.blipIntensity = customX !== undefined ? 1.0 : Math.random() * 0.35; // 掃描餘暉亮度
+                this.isHostile = isHostile !== undefined ? isHostile : Math.random() > 0.72; // 28% 為警戒目標
+                this.code = (this.isHostile ? 'HOSTILE-' : 'FLEET-') + Math.floor(100 + Math.random() * 899);
+            }
+
+            update(sweepAngle) {
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // 邊界循環
+                if (this.x < 0) this.x = width;
+                if (this.x > width) this.x = 0;
+                if (this.y < 0) this.y = height;
+                if (this.y > height) this.y = 0;
+
+                // 計算目標相對於螢幕中心的角度，判斷是否剛被雷達掃描線掃過
+                const dx = this.x - width / 2;
+                const dy = this.y - height / 2;
+                let angle = Math.atan2(dy, dx);
+                if (angle < 0) angle += Math.PI * 2;
+
+                let normSweep = sweepAngle % (Math.PI * 2);
+                if (normSweep < 0) normSweep += Math.PI * 2;
+
+                let angleDiff = normSweep - angle;
+                if (angleDiff < 0) angleDiff += Math.PI * 2;
+
+                // 若掃描線剛掠過此目標（0.12 弧度內），重新點亮雷達回波
+                if (angleDiff < 0.12) {
+                    this.blipIntensity = 1.0;
+                } else {
+                    // 餘暉緩慢衰減，保留微弱底噪
+                    this.blipIntensity = Math.max(0.14, this.blipIntensity * 0.986);
+                }
+            }
+
+            draw() {
+                const alpha = this.blipIntensity;
+                const colorRGB = this.isHostile ? '249, 115, 22' : '74, 222, 128';
+
+                ctx.save();
+                // 雷達目標外擴餘暉圈
+                if (alpha > 0.35) {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius + (1 - alpha) * 10, 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(${colorRGB}, ${alpha * 0.55})`;
+                    ctx.lineWidth = 1.2;
+                    ctx.stroke();
+                }
+
+                // 目標核心光點（警戒目標繪製菱形戰術符號，友軍繪製圓點）
+                ctx.fillStyle = `rgba(${colorRGB}, ${alpha})`;
+                if (this.isHostile) {
+                    ctx.beginPath();
+                    ctx.moveTo(this.x, this.y - this.radius - 1.5);
+                    ctx.lineTo(this.x + this.radius + 1.5, this.y);
+                    ctx.lineTo(this.x, this.y + this.radius + 1.5);
+                    ctx.lineTo(this.x - this.radius - 1.5, this.y);
+                    ctx.closePath();
+                    ctx.fill();
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // 當目標剛被掃描點亮或游標靠近時顯示戰術目標代號
+                const distToPointer = pointer.isActive ? Math.hypot(pointer.x - this.x, pointer.y - this.y) : 999;
+                if (alpha > 0.72 || distToPointer < 90) {
+                    ctx.font = "600 10px 'Share Tech Mono', monospace";
+                    ctx.fillStyle = `rgba(${colorRGB}, ${Math.max(alpha, 0.85)})`;
+                    ctx.fillText(this.code, this.x + 8, this.y - 6);
+                }
+
+                // 游標靠近時繪製戰術測距鎖定線
+                if (distToPointer < 130) {
+                    ctx.beginPath();
+                    ctx.moveTo(this.x, this.y);
+                    ctx.lineTo(pointer.x, pointer.y);
+                    ctx.strokeStyle = `rgba(${colorRGB}, ${(1 - distToPointer / 130) * 0.5})`;
+                    ctx.lineWidth = 0.9;
+                    ctx.setLineDash([3, 3]);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
+
+        /**
+         * 點擊互動產生的主動聲納脈衝波（Active Sonar Ping）
+         */
+        class Pulse {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.radius = 6;
+                this.alpha = 0.95;
+            }
+
+            update() {
+                this.radius += 3.8;
+                this.alpha -= 0.018;
+            }
+
+            draw() {
+                if (this.alpha <= 0) return;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(74, 222, 128, ${this.alpha})`;
+                ctx.lineWidth = 2;
+                ctx.shadowColor = COLORS.primary;
+                ctx.shadowBlur = 12;
+                ctx.stroke();
+
+                // 內圈次級聲納波
+                if (this.radius > 18) {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius * 0.62, 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(34, 197, 94, ${this.alpha * 0.65})`;
+                    ctx.lineWidth = 1.2;
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
+
+        /**
+         * 點擊互動產生的雷達電子雜訊火花
+         */
+        class Spark {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 3.8 + 1.2;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.alpha = 1;
+                this.decay = Math.random() * 0.03 + 0.018;
+                this.size = Math.random() * 2.2 + 1;
+                this.isGreen = Math.random() > 0.25;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vx *= 0.94;
+                this.vy *= 0.94;
+                this.alpha -= this.decay;
+            }
+
+            draw() {
+                if (this.alpha <= 0) return;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                ctx.fillStyle = this.isGreen
+                    ? `rgba(74, 222, 128, ${this.alpha})`
+                    : `rgba(251, 146, 60, ${this.alpha})`;
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        /**
+         * 初始化雷達艦隊目標群
+         */
+        function initStars() {
+            const count = Math.min(36, Math.max(16, Math.floor((width * height) / 38000)));
+            stars = [];
+            for (let i = 0; i < count; i++) {
+                stars.push(new Star());
+            }
+        }
+
+        /**
+         * 響應式調整 Canvas 尺寸與高 DPI 縮放
+         */
+        function resizeCanvas() {
+            dpr = window.devicePixelRatio || 1;
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            initStars();
+        }
+
+        /**
+         * 點擊或觸控畫面時發射主動聲納波並在點擊處標記新的雷達目標光點
+         */
+        function triggerInteraction(x, y) {
+            pulses.push(new Pulse(x, y));
+            // 新增一個新的戰術目標標記（若數量過多則替換最舊的）
+            if (stars.length > 48) {
+                stars.shift();
+            }
+            stars.push(new Star(x, y, Math.random() > 0.5));
+
+            for (let i = 0; i < 14; i++) {
+                sparks.push(new Spark(x, y));
+            }
+        }
+
+        /**
+         * 計算距離 2027 年 1 月 1 日 00:00:00 的剩餘時間與年度進度
+         */
+        function getCountdownData() {
+            const now = Date.now();
+            const diff = TARGET_DATE - now;
+
+            if (diff <= 0) {
+                return {
+                    isArrived: true,
+                    days: 0,
+                    hours: 0,
+                    minutes: 0,
+                    seconds: 0,
+                    progress: 1
+                };
+            }
+
+            const totalSeconds = Math.floor(diff / 1000);
+            const days = Math.floor(totalSeconds / 86400);
+            const hours = Math.floor((totalSeconds % 86400) / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = totalSeconds % 60;
+
+            const yearStart = new Date('2026-01-01T00:00:00').getTime();
+            const totalYearMs = TARGET_DATE - yearStart;
+            const progress = Math.min(1, Math.max(0, (now - yearStart) / totalYearMs));
+
+            return {
+                isArrived: false,
+                days,
+                hours,
+                minutes,
+                seconds,
+                progress
+            };
+        }
+
+        /**
+         * 將數字補零成兩位數格式（例如 5 -> "05"）
+         */
+        function padZero(num) {
+            return String(num).padStart(2, '0');
+        }
+
+        /**
+         * 繪製超級戰艦雷達圖（Battleship Naval Radar）深海聲納背景、方位十字線與掃描扇形光束
+         */
+        function drawSciFiBackground(timeSec) {
+            const centerX = width / 2;
+            const centerY = height / 2;
+
+            // 戰艦戰情室（CIC）深海墨綠漸層背景
+            const bgGrad = ctx.createRadialGradient(
+                centerX, centerY, 20,
+                centerX, centerY, Math.max(width, height) * 0.8
+            );
+            bgGrad.addColorStop(0, '#062c1e');   // 深海聲納磷光綠
+            bgGrad.addColorStop(0.55, '#031712'); // 戰情室暗綠藍
+            bgGrad.addColorStop(1, '#010807');    // 深海淵黑
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, width, height);
+
+            // 海圖經緯方格網線
+            const gridSize = 56;
+            ctx.strokeStyle = COLORS.grid;
+            ctx.lineWidth = 1;
+
+            ctx.beginPath();
+            for (let x = 0; x < width; x += gridSize) {
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height);
+            }
+            for (let y = 0; y < height; y += gridSize) {
+                ctx.moveTo(0, y);
+                ctx.lineTo(width, y);
+            }
+            ctx.stroke();
+
+            // 雷達旋轉掃描扇形光束（Rotating Radar Sweep Cone）
+            currentSweepAngle = (timeSec * 1.15) % (Math.PI * 2);
+            const maxRadarR = Math.hypot(width, height) * 0.6;
+            const sweepSpan = 0.55; // 扇形餘暉夾角（約 31 度）
+
+            ctx.save();
+            ctx.translate(centerX, centerY);
+
+            // 分層繪製平滑的漸層餘暉扇形
+            const slices = 18;
+            for (let i = 0; i < slices; i++) {
+                const ratio1 = i / slices;
+                const ratio2 = (i + 1) / slices;
+                const a1 = currentSweepAngle - sweepSpan * (1 - ratio1);
+                const a2 = currentSweepAngle - sweepSpan * (1 - ratio2);
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.arc(0, 0, maxRadarR, a1, a2);
+                ctx.closePath();
+                ctx.fillStyle = `rgba(34, 197, 94, ${ratio2 * 0.14})`;
+                ctx.fill();
+            }
+
+            // 雷達主掃描前緣亮線
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(currentSweepAngle) * maxRadarR, Math.sin(currentSweepAngle) * maxRadarR);
+            ctx.strokeStyle = 'rgba(134, 239, 172, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.shadowColor = COLORS.primary;
+            ctx.shadowBlur = 14;
+            ctx.stroke();
+            ctx.restore();
+
+            // 繪製游標戰術測距十字準星與方位/距離讀數
+            if (pointer.isActive) {
+                const dx = pointer.x - centerX;
+                const dy = pointer.y - centerY;
+                const distNm = (Math.hypot(dx, dy) * 0.15).toFixed(1);
+                let bearing = Math.round((Math.atan2(dy, dx) * 180 / Math.PI + 90 + 360) % 360);
+                const bearingStr = String(bearing).padStart(3, '0');
+
+                ctx.save();
+                ctx.strokeStyle = 'rgba(74, 222, 128, 0.65)';
+                ctx.lineWidth = 1;
+
+                // 十字線
+                ctx.beginPath();
+                ctx.moveTo(pointer.x - 18, pointer.y);
+                ctx.lineTo(pointer.x + 18, pointer.y);
+                ctx.moveTo(pointer.x, pointer.y - 18);
+                ctx.lineTo(pointer.x, pointer.y + 18);
+                ctx.stroke();
+
+                // 游標旁顯示即時方位角（BRG）與海里距離（RNG）
+                ctx.font = "600 11px 'Share Tech Mono', monospace";
+                ctx.fillStyle = 'rgba(134, 239, 172, 0.9)';
+                ctx.fillText(`BRG ${bearingStr}° / RNG ${distNm} NM`, pointer.x + 14, pointer.y - 10);
+                ctx.restore();
+            }
+        }
+
+        /**
+         * 繪製超級戰艦海軍 CIC 座標邊框與方位刻度
+         */
+        function drawHUDCorners() {
+            const margin = Math.max(18, Math.min(width, height) * 0.032);
+            const len = Math.min(46, width * 0.08);
+
+            ctx.save();
+            ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)';
+            ctx.lineWidth = 2;
+            ctx.shadowColor = COLORS.primary;
+            ctx.shadowBlur = 8;
+
+            const corners = [
+                { x: margin, y: margin, dx: 1, dy: 1 },
+                { x: width - margin, y: margin, dx: -1, dy: 1 },
+                { x: margin, y: height - margin, dx: 1, dy: -1 },
+                { x: width - margin, y: height - margin, dx: -1, dy: -1 }
+            ];
+
+            corners.forEach(c => {
+                ctx.beginPath();
+                ctx.moveTo(c.x, c.y + c.dy * len);
+                ctx.lineTo(c.x, c.y);
+                ctx.lineTo(c.x + c.dx * len, c.y);
+                ctx.stroke();
+            });
+
+            // 頂部左右戰艦雷達系統識別碼（僅在寬度足夠時顯示）
+            if (width >= 540) {
+                ctx.shadowBlur = 0;
+                ctx.font = "600 11px 'Share Tech Mono', monospace";
+                ctx.fillStyle = 'rgba(134, 239, 172, 0.85)';
+                ctx.textAlign = 'left';
+                ctx.fillText('AN/SPY-1D AEGIS RADAR // TARGET: 2027-01-01', margin + 14, margin + 20);
+                ctx.textAlign = 'right';
+                ctx.fillStyle = 'rgba(251, 146, 60, 0.9)';
+                ctx.fillText('MODE: ACTIVE TRACKING', width - margin - 14, margin + 20);
+            }
+
+            ctx.restore();
+        }
+
+        /**
+         * 繪製超級戰艦同心距離圈（Range Rings）、360度方位羅盤刻度與年度進度弧
+         */
+        function drawCoreRings(centerX, centerY, baseRadius, timeSec, progress) {
+            ctx.save();
+            ctx.translate(centerX, centerY);
+
+            // 1. 多層同心距離刻度環（Range Rings）與海里標示
+            const ringMultipliers = [0.45, 0.72, 0.98, 1.24];
+            ringMultipliers.forEach((mult, idx) => {
+                const r = baseRadius * mult;
+                ctx.beginPath();
+                ctx.arc(0, 0, r, 0, Math.PI * 2);
+                ctx.strokeStyle = idx === 2 ? 'rgba(74, 222, 128, 0.45)' : 'rgba(34, 197, 94, 0.22)';
+                ctx.lineWidth = idx === 2 ? 1.5 : 1;
+                if (idx % 2 === 1) ctx.setLineDash([6, 6]);
+                else ctx.setLineDash([]);
+                ctx.stroke();
+
+                // 距離圈上方標註海里數
+                if (width >= 480) {
+                    ctx.font = "600 10px 'Share Tech Mono', monospace";
+                    ctx.fillStyle = 'rgba(74, 222, 128, 0.55)';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`${(idx + 1) * 25} NM`, 0, -r - 4);
+                }
+            });
+            ctx.setLineDash([]);
+
+            // 2. 雷達十字方位基準線（000° / 090° / 180° / 270°）
+            ctx.strokeStyle = 'rgba(34, 197, 94, 0.18)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(-baseRadius * 1.28, 0);
+            ctx.lineTo(baseRadius * 1.28, 0);
+            ctx.moveTo(0, -baseRadius * 1.28);
+            ctx.lineTo(0, baseRadius * 1.28);
+            ctx.stroke();
+
+            // 3. 外圈 72 道羅盤方位刻度（每 5 度一道，每 30 度加長）
+            const tickCount = 72;
+            const compassR = baseRadius * 1.12;
+            for (let i = 0; i < tickCount; i++) {
+                const angle = (i / tickCount) * Math.PI * 2 - Math.PI / 2;
+                const isMajor = i % 6 === 0;
+                const tickLen = isMajor ? 10 : 4;
+                ctx.beginPath();
+                ctx.moveTo(Math.cos(angle) * compassR, Math.sin(angle) * compassR);
+                ctx.lineTo(Math.cos(angle) * (compassR + tickLen), Math.sin(angle) * (compassR + tickLen));
+                ctx.strokeStyle = isMajor ? 'rgba(134, 239, 172, 0.7)' : 'rgba(34, 197, 94, 0.3)';
+                ctx.lineWidth = isMajor ? 1.6 : 1;
+                ctx.stroke();
+
+                // 繪製主要羅盤方位角數字（000, 030, 060...）
+                if (isMajor && width >= 500) {
+                    const deg = String(i * 5).padStart(3, '0');
+                    const textR = compassR + 22;
+                    ctx.font = "600 10px 'Share Tech Mono', monospace";
+                    ctx.fillStyle = 'rgba(134, 239, 172, 0.75)';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(deg, Math.cos(angle) * textR, Math.sin(angle) * textR);
+                }
+            }
+
+            // 4. 2026 年度航程進度弧（高亮度雷達綠）
+            const startAngle = -Math.PI / 2;
+            const endAngle = startAngle + (Math.PI * 2 * progress);
+
+            ctx.beginPath();
+            ctx.arc(0, 0, baseRadius * 0.98, startAngle, endAngle);
+            ctx.strokeStyle = COLORS.secondary;
+            ctx.lineWidth = 4;
+            ctx.shadowColor = COLORS.primary;
+            ctx.shadowBlur = 14;
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        /**
+         * 繪製主介面文字與超級戰艦雷達戰術計時模組
+         */
+        function drawCountdownUI(data, timeSec) {
+            const centerX = width / 2;
+            const centerY = height / 2;
+            const isMobile = width < 640;
+
+            const ringRadius = Math.min(width * 0.44, height * 0.42, 345);
+            drawCoreRings(centerX, centerY, ringRadius, timeSec, data.progress);
+
+            ctx.save();
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            // 頂部超級戰艦雷達戰術識別副標題
+            const subTitleSize = isMobile ? 11 : 14;
+            ctx.font = `700 ${subTitleSize}px 'Share Tech Mono', 'Noto Sans TC', monospace`;
+            ctx.fillStyle = COLORS.secondary;
+            ctx.fillText('BATTLESHIP CIC RADAR // 2027 目標鎖定倒數', centerX, centerY - ringRadius * 0.58);
+
+            // 主標題：2027元旦到計時
+            const mainTitleSize = isMobile ? 26 : Math.min(44, width * 0.045);
+            ctx.font = `900 ${mainTitleSize}px 'Noto Sans TC', sans-serif`;
+            ctx.fillStyle = '#ecfdf5';
+            ctx.shadowColor = COLORS.primary;
+            ctx.shadowBlur = 18;
+            ctx.fillText('2027元旦到計時', centerX, centerY - ringRadius * 0.38);
+            ctx.shadowBlur = 0;
+
+            // 若已抵達 2027 元旦
+            if (data.isArrived) {
+                const celebrateSize = isMobile ? 32 : 56;
+                ctx.font = `900 ${celebrateSize}px 'Noto Sans TC', sans-serif`;
+                ctx.fillStyle = COLORS.secondary;
+                ctx.shadowColor = COLORS.primary;
+                ctx.shadowBlur = 24;
+                ctx.fillText('2027 新年快樂！', centerX, centerY + 10);
+
+                ctx.font = `700 ${isMobile ? 14 : 18}px 'Share Tech Mono', 'Noto Sans TC', monospace`;
+                ctx.fillStyle = '#fdba74';
+                ctx.shadowBlur = 0;
+                ctx.fillText('TARGET REACHED // 艦隊已抵達 2027 新紀元海域', centerX, centerY + 60);
+                ctx.restore();
+                return;
+            }
+
+            // 倒數計時四個區塊：天、小時、分鐘、秒
+            const units = [
+                { label: '天', value: String(data.days) },
+                { label: '小時', value: padZero(data.hours) },
+                { label: '分鐘', value: padZero(data.minutes) },
+                { label: '秒', value: padZero(data.seconds) }
+            ];
+
+            // 計算卡片佈局尺寸
+            const boxWidth = isMobile ? Math.min(72, (width - 48) / 4) : Math.min(135, width * 0.16);
+            const boxHeight = isMobile ? 86 : 125;
+            const gap = isMobile ? 8 : 20;
+            const totalW = boxWidth * 4 + gap * 3;
+            const startX = centerX - totalW / 2;
+            const boxY = centerY - boxHeight / 2 + 12;
+
+            units.forEach((unit, index) => {
+                const bx = startX + index * (boxWidth + gap);
+                const bCenterX = bx + boxWidth / 2;
+                const isSeconds = index === 3;
+
+                ctx.save();
+                ctx.fillStyle = 'rgba(2, 20, 15, 0.85)';
+                ctx.strokeStyle = isSeconds ? 'rgba(249, 115, 22, 0.9)' : 'rgba(74, 222, 128, 0.65)';
+                ctx.lineWidth = 1.6;
+
+                // 雷達戰術切角顯示框
+                const cut = isMobile ? 7 : 11;
+                ctx.beginPath();
+                ctx.moveTo(bx + cut, boxY);
+                ctx.lineTo(bx + boxWidth - cut, boxY);
+                ctx.lineTo(bx + boxWidth, boxY + cut);
+                ctx.lineTo(bx + boxWidth, boxY + boxHeight - cut);
+                ctx.lineTo(bx + boxWidth - cut, boxY + boxHeight);
+                ctx.lineTo(bx + cut, boxY + boxHeight);
+                ctx.lineTo(bx, boxY + boxHeight - cut);
+                ctx.lineTo(bx, boxY + cut);
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+
+                // 數值文字（採用軍事雷達等寬數字字體 Share Tech Mono / Orbitron）
+                const numFontSize = isMobile ? (unit.value.length > 2 ? 22 : 26) : (unit.value.length > 2 ? 38 : 44);
+                ctx.font = `800 ${numFontSize}px 'Orbitron', 'Noto Sans TC', sans-serif`;
+                ctx.fillStyle = isSeconds ? '#fdba74' : '#ffffff';
+                ctx.shadowColor = isSeconds ? COLORS.accent : COLORS.primary;
+                ctx.shadowBlur = 15;
+                ctx.fillText(unit.value, bCenterX, boxY + boxHeight * 0.44);
+                ctx.shadowBlur = 0;
+
+                // 繁體中文單位標籤
+                const labelSize = isMobile ? 12 : 15;
+                ctx.font = `700 ${labelSize}px 'Noto Sans TC', sans-serif`;
+                ctx.fillStyle = isSeconds ? '#fb923c' : COLORS.textSub;
+                ctx.fillText(unit.label, bCenterX, boxY + boxHeight * 0.79);
+
+                ctx.restore();
+            });
+
+            // 底部繁體中文完整倒數摘要
+            const infoY = boxY + boxHeight + (isMobile ? 28 : 38);
+            ctx.font = `700 ${isMobile ? 12 : 15}px 'Noto Sans TC', sans-serif`;
+            ctx.fillStyle = 'rgba(167, 243, 208, 0.95)';
+            ctx.fillText(
+                `距離 2027 元旦還有 ${data.days} 天 ${data.hours} 小時 ${data.minutes} 分 ${data.seconds} 秒`,
+                centerX,
+                infoY
+            );
+
+            ctx.restore();
+        }
+
+        /**
+         * 主動畫迴圈
+         */
+        function animate(timestamp) {
+            const timeSec = timestamp * 0.001;
+
+            drawSciFiBackground(timeSec);
+
+            for (let i = 0; i < stars.length; i++) {
+                stars[i].update(currentSweepAngle);
+                stars[i].draw();
+            }
+
+            for (let i = pulses.length - 1; i >= 0; i--) {
+                pulses[i].update();
+                pulses[i].draw();
+                if (pulses[i].alpha <= 0) {
+                    pulses.splice(i, 1);
+                }
+            }
+
+            for (let i = sparks.length - 1; i >= 0; i--) {
+                sparks[i].update();
+                sparks[i].draw();
+                if (sparks[i].alpha <= 0) {
+                    sparks.splice(i, 1);
+                }
+            }
+
+            drawHUDCorners();
+            const countdownData = getCountdownData();
+            drawCountdownUI(countdownData, timeSec);
+
+            requestAnimationFrame(animate);
+        }
+
+        // ==================== 事件監聽設定 ====================
+
+        window.addEventListener('resize', resizeCanvas);
+
+        canvas.addEventListener('mousemove', (e) => {
+            pointer.x = e.clientX;
+            pointer.y = e.clientY;
+            pointer.isActive = true;
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            pointer.isActive = false;
+        });
+
+        canvas.addEventListener('mousedown', (e) => {
+            triggerInteraction(e.clientX, e.clientY);
+        });
+
+        canvas.addEventListener('touchstart', (e) => {
+            if (e.touches.length > 0) {
+                const touch = e.touches[0];
+                pointer.x = touch.clientX;
+                pointer.y = touch.clientY;
+                pointer.isActive = true;
+                triggerInteraction(touch.clientX, touch.clientY);
+            }
+        }, { passive: true });
+
+        canvas.addEventListener('touchmove', (e) => {
+            if (e.touches.length > 0) {
+                const touch = e.touches[0];
+                pointer.x = touch.clientX;
+                pointer.y = touch.clientY;
+                pointer.isActive = true;
+            }
+        }, { passive: true });
+
+        canvas.addEventListener('touchend', () => {
+            pointer.isActive = false;
+        });
+
+        window.onload = function () {
+            resizeCanvas();
+            requestAnimationFrame(animate);
+        };
+    </script>
+</body>
+</html>
